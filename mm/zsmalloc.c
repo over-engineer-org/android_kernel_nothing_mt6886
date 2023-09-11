@@ -248,6 +248,11 @@ struct link_free {
 	};
 };
 
+struct zs_shrinker {
+	struct shrinker shrinker;
+	struct zs_pool *pool;
+};
+
 struct zs_pool {
 	const char *name;
 
@@ -260,7 +265,7 @@ struct zs_pool {
 	struct zs_pool_stats stats;
 
 	/* Compact classes */
-	struct shrinker shrinker;
+	struct zs_shrinker *shrinker;
 
 #ifdef CONFIG_ZSMALLOC_STAT
 	struct dentry *stat_dentry;
@@ -2322,8 +2327,8 @@ static unsigned long zs_shrinker_scan(struct shrinker *shrinker,
 		struct shrink_control *sc)
 {
 	unsigned long pages_freed;
-	struct zs_pool *pool = container_of(shrinker, struct zs_pool,
-			shrinker);
+	struct zs_pool *pool = container_of(shrinker, struct zs_shrinker,
+					    shrinker)->pool;
 
 	/*
 	 * Compact classes and calculate compaction delta.
@@ -2341,8 +2346,13 @@ static unsigned long zs_shrinker_count(struct shrinker *shrinker,
 	int i;
 	struct size_class *class;
 	unsigned long pages_to_free = 0;
-	struct zs_pool *pool = container_of(shrinker, struct zs_pool,
-			shrinker);
+	struct zs_pool *pool = container_of(shrinker, struct zs_shrinker,
+					    shrinker)->pool;
+	bool bypass = false;
+
+	trace_android_vh_zs_shrinker_bypass(&bypass);
+	if (bypass)
+		return 0;
 
 	for (i = ZS_SIZE_CLASSES - 1; i >= 0; i--) {
 		class = pool->size_class[i];
@@ -2359,17 +2369,58 @@ static unsigned long zs_shrinker_count(struct shrinker *shrinker,
 
 static void zs_unregister_shrinker(struct zs_pool *pool)
 {
-	unregister_shrinker(&pool->shrinker);
+	if (!pool->shrinker)
+		return;
+
+	unregister_shrinker(&pool->shrinker->shrinker);
+	kfree(pool->shrinker);
 }
 
 static int zs_register_shrinker(struct zs_pool *pool)
 {
-	pool->shrinker.scan_objects = zs_shrinker_scan;
-	pool->shrinker.count_objects = zs_shrinker_count;
-	pool->shrinker.batch = 0;
-	pool->shrinker.seeks = DEFAULT_SEEKS;
+	struct zs_shrinker *zs_shrinker;
+	struct shrinker *shrinker;
+	int ret;
 
-	return register_shrinker(&pool->shrinker);
+	zs_shrinker = kzalloc(sizeof(*zs_shrinker), GFP_KERNEL);
+	if (!zs_shrinker)
+		return -ENOMEM;
+
+	zs_shrinker->pool = pool;
+	shrinker = &zs_shrinker->shrinker;
+	shrinker->scan_objects = zs_shrinker_scan;
+	shrinker->count_objects = zs_shrinker_count;
+	shrinker->seeks = DEFAULT_SEEKS;
+
+	ret = register_shrinker(shrinker, "mm-zspool:%s", pool->name);
+	if (ret) {
+		kfree(zs_shrinker);
+		return ret;
+	}
+
+	pool->shrinker = zs_shrinker;
+	return 0;
+}
+
+static int calculate_zspage_chain_size(int class_size)
+{
+	int i, min_waste = INT_MAX;
+	int chain_size = 1;
+
+	if (is_power_of_2(class_size))
+		return chain_size;
+
+	for (i = 1; i <= ZS_MAX_PAGES_PER_ZSPAGE; i++) {
+		int waste;
+
+		waste = (i * PAGE_SIZE) % class_size;
+		if (waste < min_waste) {
+			min_waste = waste;
+			chain_size = i;
+		}
+	}
+
+	return chain_size;
 }
 
 /**
