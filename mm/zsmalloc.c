@@ -309,7 +309,6 @@ static void migrate_lock_init(struct zspage *zspage);
 static void migrate_read_lock(struct zspage *zspage);
 static void migrate_read_unlock(struct zspage *zspage);
 static void migrate_write_lock(struct zspage *zspage);
-static void migrate_write_lock_nested(struct zspage *zspage);
 static void migrate_write_unlock(struct zspage *zspage);
 
 #ifdef CONFIG_COMPACTION
@@ -2259,42 +2258,45 @@ static unsigned long __zs_compact(struct zs_pool *pool,
 	spin_lock(&class->lock);
 	while ((src_zspage = isolate_zspage(class, true))) {
 
-		if (!zs_can_compact(class))
-			break;
-
-		cc.obj_idx = 0;
-		cc.s_page = get_first_page(src_zspage);
-
-		while ((dst_zspage = isolate_zspage(class, false))) {
-			cc.d_page = get_first_page(dst_zspage);
-			/*
-			 * If there is no more space in dst_page, resched
-			 * and see if anyone had allocated another zspage.
-			 */
-			if (!migrate_zspage(pool, class, &cc))
+		if (!dst_zspage) {
+			dst_zspage = isolate_dst_zspage(class);
+			if (!dst_zspage)
 				break;
-
-			putback_zspage(class, dst_zspage);
 		}
 
-		/* Stop if we couldn't find slot */
-		if (dst_zspage == NULL)
+		src_zspage = isolate_src_zspage(class);
+		if (!src_zspage)
 			break;
 
-		putback_zspage(class, dst_zspage);
-		if (putback_zspage(class, src_zspage) == ZS_EMPTY) {
+		migrate_write_lock(src_zspage);
+		migrate_zspage(pool, src_zspage, dst_zspage);
+		migrate_write_unlock(src_zspage);
+
+		fg = putback_zspage(class, src_zspage);
+		if (fg == ZS_INUSE_RATIO_0) {
 			free_zspage(pool, class, src_zspage);
 			pages_freed += class->pages_per_zspage;
 		}
-		spin_unlock(&class->lock);
-		cond_resched();
-		spin_lock(&class->lock);
+		src_zspage = NULL;
+
+		if (get_fullness_group(class, dst_zspage) == ZS_INUSE_RATIO_100
+		    || spin_is_contended(&pool->lock)) {
+			putback_zspage(class, dst_zspage);
+			dst_zspage = NULL;
+
+			spin_unlock(&pool->lock);
+			cond_resched();
+			spin_lock(&pool->lock);
+		}
 	}
 
 	if (src_zspage)
 		putback_zspage(class, src_zspage);
 
-	spin_unlock(&class->lock);
+	if (dst_zspage)
+		putback_zspage(class, dst_zspage);
+
+	spin_unlock(&pool->lock);
 
 	return pages_freed;
 }
