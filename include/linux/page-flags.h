@@ -726,9 +726,22 @@ static inline bool is_page_hwpoison(struct page *page)
 #define PG_offline	0x00000100
 #define PG_table	0x00000200
 #define PG_guard	0x00000400
+#define PG_hugetlb	0x00000800
+/* Unlike the legacy types, ZSMALLOC uses the low bits for object offsets. */
+#define PG_zsmalloc	0x08000000
+#define ZSMALLOC_PAGE_TYPE_MASK	0xff000000
+#define ZSMALLOC_PAGE_TYPE	0xf7000000
 
 #define PageType(page, flag)						\
-	((page->page_type & (PAGE_TYPE_BASE | flag)) == PAGE_TYPE_BASE)
+	(((page)->page_type & (PAGE_TYPE_BASE | PG_zsmalloc | flag)) == \
+	 (PAGE_TYPE_BASE | PG_zsmalloc))
+#define folio_test_type(folio, flag)					\
+	PageType(&(folio)->page, flag)
+
+static inline int page_type_has_type(unsigned int page_type)
+{
+	return (int)page_type < PAGE_MAPCOUNT_RESERVE;
+}
 
 static inline int page_has_type(struct page *page)
 {
@@ -756,6 +769,25 @@ static __always_inline void __ClearPage##uname(struct page *page)	\
  * (see mm/page_alloc.c).
  */
 PAGE_TYPE_OPS(Buddy, buddy)
+
+static __always_inline bool PageZsmalloc(const struct page *page)
+{
+	return (READ_ONCE(page->page_type) & ZSMALLOC_PAGE_TYPE_MASK) ==
+		ZSMALLOC_PAGE_TYPE;
+}
+
+static __always_inline void __SetPageZsmalloc(struct page *page)
+{
+	VM_BUG_ON_PAGE(page_has_type(page), page);
+	page->page_type &= ~PG_zsmalloc;
+}
+
+static __always_inline void __ClearPageZsmalloc(struct page *page)
+{
+	VM_BUG_ON_PAGE(!PageZsmalloc(page), page);
+	page->page_type = -1;
+}
+
 
 /*
  * PageOffline() indicates that the page is logically offline although the
