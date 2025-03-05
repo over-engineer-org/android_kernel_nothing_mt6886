@@ -932,18 +932,20 @@ static int zswap_writeback_entry(struct zpool *pool, unsigned long handle)
 	pgoff_t offset;
 	struct zswap_entry *entry;
 	struct page *page;
-	struct scatterlist input, output;
+	struct scatterlist input[2], output;
 	struct crypto_acomp_ctx *acomp_ctx;
-
-	u8 *src, *tmp = NULL;
+	struct zpool *pool = zswap_find_zpool(entry);
+	bool sg_read = zpool_has_sg_read(pool);
+	bool page_was_allocated;
+	u8 *tmp = NULL;
 	unsigned int dlen;
 	int ret;
 	struct writeback_control wbc = {
 		.sync_mode = WB_SYNC_NONE,
 	};
 
-	if (!zpool_can_sleep_mapped(pool)) {
-		tmp = kmalloc(PAGE_SIZE, GFP_ATOMIC);
+	if (!sg_read && !zpool_can_sleep_mapped(pool)) {
+		tmp = kmalloc(PAGE_SIZE, GFP_KERNEL);
 		if (!tmp)
 			return -ENOMEM;
 	}
@@ -967,24 +969,38 @@ static int zswap_writeback_entry(struct zpool *pool, unsigned long handle)
 	spin_unlock(&tree->lock);
 	BUG_ON(offset != entry->offset);
 
-	src = (u8 *)zhdr + sizeof(struct zswap_header);
-	if (!zpool_can_sleep_mapped(pool)) {
-		memcpy(tmp, src, entry->length);
-		src = tmp;
-		zpool_unmap_handle(pool, handle);
+	/* decompress */
+	acomp_ctx = raw_cpu_ptr(entry->pool->acomp_ctx);
+	dlen = PAGE_SIZE;
+
+	if (!sg_read) {
+		u8 *src;
+
+		if (tmp) {
+			zpool_obj_read_copy(pool, entry->handle, tmp, entry->length);
+			src = tmp;
+		} else {
+			src = zpool_map_handle(pool, entry->handle, ZPOOL_MM_RO);
+		}
+		sg_init_one(input, src, entry->length);
 	}
 
-	/* try to allocate swap cache page */
-	switch (zswap_get_swap_cache_page(swpentry, &page)) {
-	case ZSWAP_SWAPCACHE_FAIL: /* no memory or invalidate happened */
-		ret = -ENOMEM;
-		goto fail;
+	mutex_lock(acomp_ctx->mutex);
+	if (sg_read)
+		zpool_obj_read_sg_begin(pool, entry->handle, input, entry->length);
+	sg_init_table(&output, 1);
+	sg_set_page(&output, page, PAGE_SIZE, 0);
+	acomp_request_set_params(acomp_ctx->req, input, &output, entry->length, dlen);
+	ret = crypto_wait_req(crypto_acomp_decompress(acomp_ctx->req), &acomp_ctx->wait);
+	dlen = acomp_ctx->req->dlen;
+	if (sg_read)
+		zpool_obj_read_sg_end(pool, entry->handle);
+	mutex_unlock(acomp_ctx->mutex);
 
-	case ZSWAP_SWAPCACHE_EXIST:
-		/* page is already in the swap cache, ignore for now */
-		put_page(page);
-		ret = -EEXIST;
-		goto fail;
+	if (tmp)
+		kfree(tmp);
+	else if (!sg_read)
+		zpool_unmap_handle(pool, entry->handle);
 
 	case ZSWAP_SWAPCACHE_NEW: /* page is locked */
 		/* decompress */
@@ -1089,7 +1105,6 @@ static int zswap_frontswap_store(unsigned type, pgoff_t offset,
 	int ret;
 	unsigned int hlen, dlen = PAGE_SIZE;
 	unsigned long handle, value;
-	char *buf;
 	u8 *src, *dst;
 	struct zswap_header zhdr = { .swpentry = swp_entry(type, offset) };
 	gfp_t gfp;
@@ -1200,10 +1215,7 @@ static int zswap_frontswap_store(unsigned type, pgoff_t offset,
 		zswap_reject_alloc_fail++;
 		goto put_dstmem;
 	}
-	buf = zpool_map_handle(entry->pool->zpool, handle, ZPOOL_MM_WO);
-	memcpy(buf, &zhdr, hlen);
-	memcpy(buf + hlen, dst, dlen);
-	zpool_unmap_handle(entry->pool->zpool, handle);
+	zpool_obj_write(zpool, handle, dst, dlen);
 	mutex_unlock(acomp_ctx->mutex);
 
 	/* populate entry */
@@ -1249,9 +1261,11 @@ static int zswap_frontswap_load(unsigned type, pgoff_t offset,
 {
 	struct zswap_tree *tree = zswap_trees[type];
 	struct zswap_entry *entry;
-	struct scatterlist input, output;
+	struct scatterlist input[2], output;
 	struct crypto_acomp_ctx *acomp_ctx;
-	u8 *src, *dst, *tmp;
+	u8 *dst, *tmp = NULL;
+	bool sg_read;
+	struct zpool *zpool;
 	unsigned int dlen;
 	int ret;
 
@@ -1273,9 +1287,10 @@ static int zswap_frontswap_load(unsigned type, pgoff_t offset,
 		goto freeentry;
 	}
 
-	if (!zpool_can_sleep_mapped(entry->pool->zpool)) {
-
-		tmp = kmalloc(entry->length, GFP_ATOMIC);
+	zpool = zswap_find_zpool(entry);
+	sg_read = zpool_has_sg_read(zpool);
+	if (!sg_read && !zpool_can_sleep_mapped(zpool)) {
+		tmp = kmalloc(entry->length, GFP_KERNEL);
 		if (!tmp) {
 			ret = -ENOMEM;
 			goto freeentry;
@@ -1284,29 +1299,33 @@ static int zswap_frontswap_load(unsigned type, pgoff_t offset,
 
 	/* decompress */
 	dlen = PAGE_SIZE;
-	src = zpool_map_handle(entry->pool->zpool, entry->handle, ZPOOL_MM_RO);
-	if (zpool_evictable(entry->pool->zpool))
-		src += sizeof(struct zswap_header);
+	if (!sg_read) {
+		u8 *src;
 
-	if (!zpool_can_sleep_mapped(entry->pool->zpool)) {
-
-		memcpy(tmp, src, entry->length);
-		src = tmp;
-
-		zpool_unmap_handle(entry->pool->zpool, entry->handle);
+		if (tmp) {
+			zpool_obj_read_copy(zpool, entry->handle, tmp, entry->length);
+			src = tmp;
+		} else {
+			src = zpool_map_handle(zpool, entry->handle, ZPOOL_MM_RO);
+		}
+		sg_init_one(input, src, entry->length);
 	}
 
 	acomp_ctx = raw_cpu_ptr(entry->pool->acomp_ctx);
 	mutex_lock(acomp_ctx->mutex);
-	sg_init_one(&input, src, entry->length);
+	if (sg_read)
+		zpool_obj_read_sg_begin(zpool, entry->handle, input, entry->length);
 	sg_init_table(&output, 1);
 	sg_set_page(&output, page, PAGE_SIZE, 0);
-	acomp_request_set_params(acomp_ctx->req, &input, &output, entry->length, dlen);
-	ret = crypto_wait_req(crypto_acomp_decompress(acomp_ctx->req), &acomp_ctx->wait);
+	acomp_request_set_params(acomp_ctx->req, input, &output, entry->length, dlen);
+	if (crypto_wait_req(crypto_acomp_decompress(acomp_ctx->req), &acomp_ctx->wait))
+		WARN_ON(1);
+	if (sg_read)
+		zpool_obj_read_sg_end(zpool, entry->handle);
 	mutex_unlock(acomp_ctx->mutex);
 
-	if (zpool_can_sleep_mapped(entry->pool->zpool))
-		zpool_unmap_handle(entry->pool->zpool, entry->handle);
+	if (!sg_read && !tmp)
+		zpool_unmap_handle(zpool, entry->handle);
 	else
 		kfree(tmp);
 
