@@ -50,7 +50,7 @@ void zpool_destroy_pool(struct zpool *pool);
 bool zpool_malloc_support_movable(struct zpool *pool);
 
 int zpool_malloc(struct zpool *pool, size_t size, gfp_t gfp,
-			unsigned long *handle);
+			unsigned long *handle, int nid);
 
 void zpool_free(struct zpool *pool, unsigned long handle);
 
@@ -111,6 +111,8 @@ struct zpool_driver {
 	bool malloc_support_movable;
 	int (*malloc)(void *pool, size_t size, gfp_t gfp,
 				unsigned long *handle);
+	int (*malloc_node)(void *pool, size_t size, gfp_t gfp,
+			   unsigned long *handle, int nid);
 	void (*free)(void *pool, unsigned long handle);
 
 	int (*shrink)(void *pool, unsigned int pages,
