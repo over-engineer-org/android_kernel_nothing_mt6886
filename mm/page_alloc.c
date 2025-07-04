@@ -1462,6 +1462,8 @@ static __always_inline bool free_pages_prepare(struct page *page,
 			trace_android_vh_mm_free_page(page + i);
 		}
 	}
+	if (unlikely(PageZsmalloc(page)))
+		__ClearPageZsmalloc(page);
 	if (PageMappingFlags(page))
 		page->mapping = NULL;
 	if (memcg_kmem_enabled() && PageMemcgKmem(page))
