@@ -974,13 +974,12 @@ static int zswap_writeback_entry(struct zpool *pool, unsigned long handle)
 	dlen = PAGE_SIZE;
 
 	if (!sg_read) {
-		u8 *src;
+		u8 *src = zpool_map_handle(pool, entry->handle, ZPOOL_MM_RO);
 
 		if (tmp) {
-			zpool_obj_read_copy(pool, entry->handle, tmp, entry->length);
+			memcpy(tmp, src, entry->length);
 			src = tmp;
-		} else {
-			src = zpool_map_handle(pool, entry->handle, ZPOOL_MM_RO);
+			zpool_unmap_handle(pool, entry->handle);
 		}
 		sg_init_one(input, src, entry->length);
 	}
@@ -1300,13 +1299,12 @@ static int zswap_frontswap_load(unsigned type, pgoff_t offset,
 	/* decompress */
 	dlen = PAGE_SIZE;
 	if (!sg_read) {
-		u8 *src;
+		u8 *src = zpool_map_handle(zpool, entry->handle, ZPOOL_MM_RO);
 
 		if (tmp) {
-			zpool_obj_read_copy(zpool, entry->handle, tmp, entry->length);
+			memcpy(tmp, src, entry->length);
 			src = tmp;
-		} else {
-			src = zpool_map_handle(zpool, entry->handle, ZPOOL_MM_RO);
+			zpool_unmap_handle(zpool, entry->handle);
 		}
 		sg_init_one(input, src, entry->length);
 	}
