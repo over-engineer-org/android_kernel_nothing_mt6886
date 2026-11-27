@@ -104,6 +104,8 @@
 #endif
 #include "lz4.h"
 #include "lz4armv8/lz4accel.h"
+#include <linux/errno.h>
+#include <linux/lz4.h>
 /* see also "memory routines" below */
 
 /*-************************************
@@ -2422,8 +2424,6 @@ int LZ4_saveDict(LZ4_stream_t *LZ4_dict, char *safeBuffer, int dictSize)
 }
 
 EXPORT_SYMBOL(LZ4_saveDict);
-EXPORT_SYMBOL(LZ4_arm64_decompress_safe);
-EXPORT_SYMBOL(LZ4_arm64_decompress_safe_partial);
 
 /*-*******************************
  *  Decompression functions
@@ -2698,9 +2698,9 @@ LZ4_FORCE_INLINE int __LZ4_decompress_generic(
 	}
 
 	{
-		const BYTE *const iend = src + srcSize;
+		const BYTE *const iend = (const BYTE *)src + srcSize;
 
-		BYTE *const oend = dst + outputSize;
+		BYTE *const oend = (BYTE *)dst + outputSize;
 
 		const BYTE *const dictEnd =
 			(dictStart == NULL) ? NULL : dictStart + dictSize;
@@ -3145,30 +3145,20 @@ LZ4_FORCE_INLINE int __LZ4_decompress_generic(
 
 /*===== Instantiate the API decoding functions. =====*/
 
-static FORCE_INLINE int LZ4_decompress_generic(
-	 const char * const src,
-	 char * const dst,
-	 int srcSize,
-		/*
-		 * If endOnInput == endOnInputSize,
-		 * this value is `dstCapacity`
-		 */
-	 int outputSize,
-	 /* endOnOutputSize, endOnInputSize */
-	 endCondition_directive endOnInput,
-	 /* full, partial */
-	 earlyEnd_directive partialDecoding,
-	 /* noDict, withPrefix64k, usingExtDict */
-	 dict_directive dict,
-	 /* always <= dst, == dst when no prefix */
-	 const BYTE * const lowPrefix,
-	 /* only if dict == usingExtDict */
-	 const BYTE * const dictStart,
-	 /* note : = 0 if noDict */
-	 const size_t dictSize
-	 )
+LZ4_FORCE_INLINE int LZ4_decompress_generic(
+	const char *const src, char *const dst, int srcSize,
+	int outputSize, /* dstCapacity, or MIN(targetOutputSize, dstCapacity) when partialDecoding */
+	earlyEnd_directive partialDecoding, /* full, partial */
+	dict_directive dict, /* noDict, withPrefix64k, usingExtDict */
+	const BYTE *const lowPrefix, /* always <= dst, == dst when no prefix */
+	const BYTE *const dictStart, /* only if dict==usingExtDict */
+	const size_t dictSize /* note : = 0 if noDict */
+)
 {
-	return __LZ4_decompress_generic(src, dst, (const BYTE *)src, (BYTE *)dst, srcSize, outputSize, endOnInput, partialDecoding, dict, lowPrefix, dictStart, dictSize);
+	return __LZ4_decompress_generic(src, dst, (const BYTE *)src,
+					(BYTE *)dst, srcSize, outputSize,
+					partialDecoding, dict, lowPrefix,
+					dictStart, dictSize);
 }
 
 LZ4_FORCE_O2
@@ -3560,57 +3550,48 @@ int LZ4_decompress_fast_usingDict(const char *source, char *dest,
 					   dictStart, (size_t)dictSize);
 }
 
-ssize_t LZ4_arm64_decompress_safe_partial(const void *source,
-			      void *dest,
-			      size_t inputSize,
-			      size_t outputSize,
-			      bool dip)
+LZ4_FORCE_INLINE ssize_t LZ4_arm64_decompress_generic(
+	const void *source, void *dest, size_t inputSize, size_t outputSize,
+	bool dip, earlyEnd_directive partialDecoding)
 {
-        uint8_t         *dstPtr = dest;
-        const uint8_t   *srcPtr = source;
-        ssize_t         ret;
+	BYTE *dstPtr = dest;
+	const BYTE *srcPtr = source;
 
 #ifdef __ARCH_HAS_LZ4_ACCELERATOR
-        /* Go fast if we can, keeping away from the end of buffers */
-        if (outputSize > LZ4_FAST_MARGIN && inputSize > LZ4_FAST_MARGIN && lz4_decompress_accel_enable()) {
-                ret = lz4_decompress_asm(&dstPtr, dest,
-                                         dest + outputSize - LZ4_FAST_MARGIN,
-                                         &srcPtr,
-                                         source + inputSize - LZ4_FAST_MARGIN,
-                                         dip);
-                if (ret)
-                        return -EIO;
-        }
+	/* Go fast if we can, keeping away from the end of buffers */
+	if (outputSize > LZ4_FAST_MARGIN && inputSize > LZ4_FAST_MARGIN &&
+	    lz4_decompress_accel_enable()) {
+		ssize_t ret = lz4_decompress_asm(
+			&dstPtr, dest, (BYTE *)dest + outputSize - LZ4_FAST_MARGIN,
+			&srcPtr,
+			(const BYTE *)source + inputSize - LZ4_FAST_MARGIN, dip);
+		if (ret)
+			return -EIO;
+	}
 #endif
-        /* Finish in safe */
-	return __LZ4_decompress_generic(source, dest, srcPtr, dstPtr, inputSize, outputSize, endOnInputSize, partial_decode, noDict, (BYTE *)dest, NULL, 0);
+	/* Finish in safe */
+	return __LZ4_decompress_generic(source, dest, srcPtr, dstPtr,
+					(int)inputSize, (int)outputSize,
+					partialDecoding, noDict, (BYTE *)dest,
+					NULL, 0);
 }
 
-ssize_t LZ4_arm64_decompress_safe(const void *source,
-			      void *dest,
-			      size_t inputSize,
-			      size_t outputSize,
-			      bool dip)
+ssize_t LZ4_arm64_decompress_safe_partial(const void *source, void *dest,
+					  size_t inputSize, size_t outputSize,
+					  bool dip)
 {
-        uint8_t         *dstPtr = dest;
-        const uint8_t   *srcPtr = source;
-        ssize_t         ret;
+	return LZ4_arm64_decompress_generic(source, dest, inputSize, outputSize,
+					    dip, partial_decode);
+}
+EXPORT_SYMBOL(LZ4_arm64_decompress_safe_partial);
 
-#ifdef __ARCH_HAS_LZ4_ACCELERATOR
-        /* Go fast if we can, keeping away from the end of buffers */
-        if (outputSize > LZ4_FAST_MARGIN && inputSize > LZ4_FAST_MARGIN && lz4_decompress_accel_enable()) {
-                ret = lz4_decompress_asm(&dstPtr, dest,
-                                         dest + outputSize - LZ4_FAST_MARGIN,
-                                         &srcPtr,
-                                         source + inputSize - LZ4_FAST_MARGIN,
-                                         dip);
-                if (ret)
-                        return -EIO;
-        }
-#endif
-        /* Finish in safe */
-	return __LZ4_decompress_generic(source, dest, srcPtr, dstPtr, inputSize, outputSize, endOnInputSize, decode_full_block, noDict, (BYTE *)dest, NULL, 0);
-}s
+ssize_t LZ4_arm64_decompress_safe(const void *source, void *dest,
+				  size_t inputSize, size_t outputSize, bool dip)
+{
+	return LZ4_arm64_decompress_generic(source, dest, inputSize, outputSize,
+					    dip, decode_full_block);
+}
+EXPORT_SYMBOL(LZ4_arm64_decompress_safe);
 
 /*
 These decompression functions are deprecated and should no longer be used.

@@ -1,5 +1,10 @@
-#include "lz4accel.h"
+// SPDX-License-Identifier: GPL-2.0
+#include <linux/cache.h>
+#include <linux/smp.h>
+#include <linux/threads.h>
 #include <asm/cputype.h>
+
+#include "lz4accel.h"
 
 #ifdef CONFIG_CFI_CLANG
 static inline int
@@ -37,7 +42,7 @@ int lz4_decompress_asm_select(uint8_t **dst_ptr, uint8_t *dst_begin, uint8_t *ds
 	return _lz4_decompress_asm(dst_ptr, dst_begin, dst_end, src_ptr, src_end, dip);
 }
 
- int (*lz4_decompress_asm_fn[NR_CPUS])(uint8_t **dst_ptr, uint8_t *dst_begin,
+int (*lz4_decompress_asm_fn[NR_CPUS])(uint8_t **dst_ptr, uint8_t *dst_begin,
 	uint8_t *dst_end, const uint8_t **src_ptr,
 	const uint8_t *src_end, bool dip)
 __read_mostly = {

@@ -81,6 +81,8 @@ extern "C" {
 #include <linux/string.h>
 
 #define LZ4_FORCE_INLINE static inline __attribute__((always_inline))
+/* the kernel defines noinline as a macro, use it directly */
+#define LZ4_FORCE_NOINLINE static noinline
 
 /*^***************************************************************
 *  Export parameters
