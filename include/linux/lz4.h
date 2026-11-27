@@ -5,13 +5,15 @@
 #define __LINUX_LZ4_H__
 
 #include "../../lib/lz4/lz4.h"
+#define LZ4_HC_STATIC_LINKING_ONLY
 #include "../../lib/lz4/lz4hc.h"
 
 #define LZ4_MEM_COMPRESS	LZ4_STREAM_MINSIZE
-#define LZ4HC_MEM_COMPRESS	LZ4_STREAMHC_MINSIZE
+#define LZ4HC_MEM_COMPRESS	LZ4_STREAMHC_EXTSIZE
 
 #define LZ4HC_MIN_CLEVEL	LZ4HC_CLEVEL_MIN
 #define LZ4HC_MAX_CLEVEL	LZ4HC_CLEVEL_MAX
+#define LZ4HC_DEFAULT_CLEVEL	LZ4HC_CLEVEL_DEFAULT
 
 ssize_t LZ4_arm64_decompress_safe(const void *source, void *dest, size_t inputSize, size_t outputSize, bool dip);
 

@@ -46,7 +46,8 @@
  *  (LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION, see lz4.c).
 **/
 #ifndef LZ4HC_HEAPMODE
-#if defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION)
+#if defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION) || \
+	(defined(LZ4_FREESTANDING) && (LZ4_FREESTANDING == 1))
 #define LZ4HC_HEAPMODE 0
 #else
 #define LZ4HC_HEAPMODE 1
@@ -1975,9 +1976,14 @@ int LZ4_compress_HC_extStateHC(void *state, const char *src, char *dst,
 int LZ4_compress_HC(const char *src, char *dst, int srcSize, int dstCapacity,
 		    int compressionLevel, void *wrkmem)
 {
+	LZ4_streamHC_t *const ctx =
+		LZ4_initStreamHC(wrkmem, LZ4_STREAMHC_EXTSIZE);
+
+	if (ctx == NULL)
+		return 0;
 	DEBUGLOG(5, "LZ4_compress_HC")
-	return LZ4_compress_HC_extStateHC(wrkmem, src, dst, srcSize,
-					  dstCapacity, compressionLevel);
+	return LZ4_compress_HC_extStateHC_fastReset(
+		ctx, src, dst, srcSize, dstCapacity, compressionLevel);
 }
 
 EXPORT_SYMBOL(LZ4_compress_HC);
@@ -2673,6 +2679,9 @@ static int LZ4HC_compress_optimal(LZ4HC_CCtx_internal *ctx,
 		FREEMEM(opt);
 		return result;
 #else
+#if LZ4_FREESTANDING
+		return 0;
+#else
 		LZ4HC_optimal_t
 			opt[LZ4_OPT_NUM +
 			    TRAILING_LITERALS]; /* ~64 KB, which can be a bit large for some stacks... */
@@ -2680,6 +2689,7 @@ static int LZ4HC_compress_optimal(LZ4HC_CCtx_internal *ctx,
 			ctx, source, dst, srcSizePtr, dstCapacity, nbSearches,
 			nbSearchesSeq, targetLength, limit, dict, favorDecSpeed,
 			opt);
+#endif
 #endif
 	}
 }

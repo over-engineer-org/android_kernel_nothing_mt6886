@@ -67,18 +67,18 @@ extern "C" {
  */
 LZ4LIB_API int LZ4_compress_HC(const char *src, char *dst, int srcSize,
 			       int dstCapacity, int compressionLevel,
-			       void *wrkmem)
+			       void *wrkmem);
 
-	/* Note :
+/* Note :
  *   Decompression functions are provided within "lz4.h" (BSD license)
  */
 
-	/*! LZ4_compress_HC_extStateHC() :
+/*! LZ4_compress_HC_extStateHC() :
  *  Same as LZ4_compress_HC(), but using an externally allocated memory segment for `state`.
  * `state` size is provided by LZ4_sizeofStateHC().
  *  Memory segment must be aligned on 8-bytes boundaries (which a normal malloc() should do properly).
  */
-	LZ4LIB_API int LZ4_sizeofStateHC(void);
+LZ4LIB_API int LZ4_sizeofStateHC(void);
 LZ4LIB_API int LZ4_compress_HC_extStateHC(void *stateHC, const char *src,
 					  char *dst, int srcSize,
 					  int maxDstSize, int compressionLevel);

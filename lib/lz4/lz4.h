@@ -81,6 +81,8 @@ extern "C" {
 #include <linux/string.h>
 
 #define LZ4_FORCE_INLINE static inline __attribute__((always_inline))
+/* the kernel defines noinline as a macro, use it directly */
+#define LZ4_FORCE_NOINLINE static noinline
 
 /*^***************************************************************
 *  Export parameters
@@ -271,7 +273,8 @@ LZ4LIB_API int LZ4_compressBound(int inputSize);
     Values > LZ4_ACCELERATION_MAX will be replaced by LZ4_ACCELERATION_MAX (currently == 65537, see LZ4_STATIC_LINKING_ONLY section).
 */
 LZ4LIB_API int LZ4_compress_fast(const char *src, char *dst, int srcSize,
-				 int dstCapacity, int acceleration);
+				 int dstCapacity, int acceleration,
+				 void *wrkmem);
 
 /*! LZ4_compress_fast_extState() :
  *  Same as LZ4_compress_fast(), using an externally allocated memory space for its state.
@@ -311,7 +314,8 @@ LZ4LIB_API int LZ4_compress_fast_extState(void *state, const char *src,
  *        See https://github.com/lz4/lz4/issues/859 for details
  */
 LZ4LIB_API int LZ4_compress_destSize(const char *src, char *dst,
-				     int *srcSizePtr, int targetDstSize);
+				     int *srcSizePtr, int targetDstSize,
+				     void *wrkmem);
 
 /*! LZ4_decompress_safe_partial() :
  *  Decompress an LZ4 compressed block, of size 'srcSize' at position 'src',
