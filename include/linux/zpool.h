@@ -64,10 +64,10 @@ void zpool_unmap_handle(struct zpool *pool, unsigned long handle);
 
 bool zpool_has_sg_read(struct zpool *pool);
 void zpool_obj_read_sg_begin(struct zpool *pool, unsigned long handle,
-			    struct scatterlist *sg, size_t len);
+			     struct scatterlist *sg, size_t len);
 void zpool_obj_read_sg_end(struct zpool *pool, unsigned long handle);
 void zpool_obj_write(struct zpool *pool, unsigned long handle, void *src,
-		    size_t len);
+		     size_t len);
 
 u64 zpool_get_total_size(struct zpool *pool);
 
@@ -79,15 +79,15 @@ u64 zpool_get_total_size(struct zpool *pool);
  * @create:	create a new pool.
  * @destroy:	destroy a pool.
  * @malloc:	allocate mem from a pool.
+ * @malloc_node: allocate mem from a pool on a preferred NUMA node.
  * @free:	free mem from a pool.
  * @shrink:	shrink the pool.
  * @sleep_mapped: whether zpool driver can sleep during map.
- * @malloc_node: allocate memory on a preferred NUMA node, if supported.
- * @obj_read_sg_begin: start reading an object as a scatterlist.
- * @obj_read_sg_end: finish reading the scatterlist.
- * @obj_write: write to an object.
  * @map:	map a handle.
  * @unmap:	unmap a handle.
+ * @obj_read_sg_begin: start reading an object as a scatterlist.
+ * @obj_read_sg_end: finish reading the scatterlist.
+ * @obj_write:	write to an object.
  * @total_size:	get total size of a pool.
  *
  * This is created by a zpool implementation and registered

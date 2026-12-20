@@ -3,39 +3,30 @@
 #define pr_fmt(fmt) "zstd: " fmt
 
 #include <linux/kernel.h>
+#include <linux/mm.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 #include <linux/zstd.h>
 
 #include "backend_zstd.h"
 
+/* Default zstd compression level, matching ZSTD_DEFAULT_CLEVEL. */
+#define ZSTD_BACKEND_DEFAULT_CLEVEL	3
+
 struct zstd_ctx {
-	zstd_cctx *cctx;
-	zstd_dctx *dctx;
+	ZSTD_CCtx *cctx;
+	ZSTD_DCtx *dctx;
 	void *cctx_mem;
 	void *dctx_mem;
 };
 
 struct zstd_params {
-	zstd_custom_mem custom_mem;
-	zstd_cdict *cdict;
-	zstd_ddict *ddict;
-	zstd_parameters cprm;
+	ZSTD_CDict *cdict;
+	ZSTD_DDict *ddict;
+	void *cdict_mem;
+	void *ddict_mem;
+	ZSTD_parameters params;
 };
-
-/*
- * For C/D dictionaries we need to provide zstd with zstd_custom_mem,
- * which zstd uses internally to allocate/free memory when needed.
- */
-static void *zstd_custom_alloc(void *opaque, size_t size)
-{
-	return kvzalloc(size, GFP_NOIO | __GFP_NOWARN);
-}
-
-static void zstd_custom_free(void *opaque, void *address)
-{
-	kvfree(address);
-}
 
 static void zstd_release_params(struct zcomp_params *params)
 {
@@ -45,15 +36,16 @@ static void zstd_release_params(struct zcomp_params *params)
 	if (!zp)
 		return;
 
-	zstd_free_cdict(zp->cdict);
-	zstd_free_ddict(zp->ddict);
+	kvfree(zp->cdict_mem);
+	kvfree(zp->ddict_mem);
 	kfree(zp);
 }
 
 static int zstd_setup_params(struct zcomp_params *params)
 {
-	zstd_compression_parameters prm;
 	struct zstd_params *zp;
+	ZSTD_compressionParameters prm;
+	size_t sz;
 
 	zp = kzalloc(sizeof(*zp), GFP_KERNEL);
 	if (!zp)
@@ -61,38 +53,42 @@ static int zstd_setup_params(struct zcomp_params *params)
 
 	params->drv_data = zp;
 	if (params->level == ZCOMP_PARAM_NOT_SET) {
-		params->level = zstd_default_clevel();
-	} else if (params->level < zstd_min_clevel() ||
-		   params->level > zstd_max_clevel()) {
+		params->level = ZSTD_BACKEND_DEFAULT_CLEVEL;
+	} else if (params->level < 1 ||
+		   params->level > ZSTD_maxCLevel()) {
 		pr_err("invalid compression level %d\n", params->level);
-		goto error;
+		return -EINVAL;
 	}
 
-	zp->cprm = zstd_get_params(params->level, PAGE_SIZE);
+	zp->params = ZSTD_getParams(params->level, PAGE_SIZE,
+				    params->dict_sz);
 
-	zp->custom_mem.customAlloc = zstd_custom_alloc;
-	zp->custom_mem.customFree = zstd_custom_free;
+	if (params->dict_sz == 0)
+		return 0;
 
-	prm = zstd_get_cparams(params->level, PAGE_SIZE,
-			       params->dict_sz);
+	prm = ZSTD_getCParams(params->level, PAGE_SIZE, params->dict_sz);
 
-	zp->cdict = zstd_create_cdict_byreference(params->dict,
-						  params->dict_sz,
-						  prm,
-						  zp->custom_mem);
+	sz = ZSTD_CDictWorkspaceBound(prm);
+	zp->cdict_mem = kvzalloc(sz, GFP_KERNEL);
+	if (!zp->cdict_mem)
+		return -ENOMEM;
+
+	zp->cdict = ZSTD_initCDict(params->dict, params->dict_sz,
+				   zp->params, zp->cdict_mem, sz);
 	if (!zp->cdict)
-		goto error;
+		return -EINVAL;
 
-	zp->ddict = zstd_create_ddict_byreference(params->dict,
-						  params->dict_sz,
-						  zp->custom_mem);
+	sz = ZSTD_DDictWorkspaceBound();
+	zp->ddict_mem = kvzalloc(sz, GFP_KERNEL);
+	if (!zp->ddict_mem)
+		return -ENOMEM;
+
+	zp->ddict = ZSTD_initDDict(params->dict, params->dict_sz,
+				   zp->ddict_mem, sz);
 	if (!zp->ddict)
-		goto error;
+		return -EINVAL;
 
 	return 0;
-
-error:
-	return -EINVAL;
 }
 
 static void zstd_destroy(struct zcomp_ctx *ctx)
@@ -103,29 +99,19 @@ static void zstd_destroy(struct zcomp_ctx *ctx)
 		return;
 
 	/*
-	 * If ->cctx_mem and ->dctx_mem were allocated then we didn't use
-	 * C/D dictionary and ->cctx / ->dctx were "embedded" into these
-	 * buffers.
-	 *
-	 * If otherwise then we need to explicitly release ->cctx / ->dctx.
+	 * cctx and dctx are emplaced in the workspace buffers allocated
+	 * by zstd_create(), so freeing the buffers releases them.
 	 */
-	if (zctx->cctx_mem)
-		vfree(zctx->cctx_mem);
-	else
-		zstd_free_cctx(zctx->cctx);
-
-	if (zctx->dctx_mem)
-		vfree(zctx->dctx_mem);
-	else
-		zstd_free_dctx(zctx->dctx);
-
+	kvfree(zctx->cctx_mem);
+	kvfree(zctx->dctx_mem);
 	kfree(zctx);
 }
 
 static int zstd_create(struct zcomp_params *params, struct zcomp_ctx *ctx)
 {
+	struct zstd_params *zp = params->drv_data;
 	struct zstd_ctx *zctx;
-	zstd_parameters prm;
+	ZSTD_compressionParameters cprm;
 	size_t sz;
 
 	zctx = kzalloc(sizeof(*zctx), GFP_KERNEL);
@@ -133,36 +119,30 @@ static int zstd_create(struct zcomp_params *params, struct zcomp_ctx *ctx)
 		return -ENOMEM;
 
 	ctx->context = zctx;
-	if (params->dict_sz == 0) {
-		prm = zstd_get_params(params->level, PAGE_SIZE);
-		sz = zstd_cctx_workspace_bound(&prm.cParams);
-		zctx->cctx_mem = vzalloc(sz);
-		if (!zctx->cctx_mem)
-			goto error;
 
-		zctx->cctx = zstd_init_cctx(zctx->cctx_mem, sz);
-		if (!zctx->cctx)
-			goto error;
+	if (params->dict_sz == 0)
+		cprm = zp->params.cParams;
+	else
+		cprm = ZSTD_getCParams(params->level, PAGE_SIZE,
+				       params->dict_sz);
 
-		sz = zstd_dctx_workspace_bound();
-		zctx->dctx_mem = vzalloc(sz);
-		if (!zctx->dctx_mem)
-			goto error;
+	sz = ZSTD_CCtxWorkspaceBound(cprm);
+	zctx->cctx_mem = kvzalloc(sz, GFP_KERNEL);
+	if (!zctx->cctx_mem)
+		goto error;
 
-		zctx->dctx = zstd_init_dctx(zctx->dctx_mem, sz);
-		if (!zctx->dctx)
-			goto error;
-	} else {
-		struct zstd_params *zp = params->drv_data;
+	zctx->cctx = ZSTD_initCCtx(zctx->cctx_mem, sz);
+	if (!zctx->cctx)
+		goto error;
 
-		zctx->cctx = zstd_create_cctx_advanced(zp->custom_mem);
-		if (!zctx->cctx)
-			goto error;
+	sz = ZSTD_DCtxWorkspaceBound();
+	zctx->dctx_mem = kvzalloc(sz, GFP_KERNEL);
+	if (!zctx->dctx_mem)
+		goto error;
 
-		zctx->dctx = zstd_create_dctx_advanced(zp->custom_mem);
-		if (!zctx->dctx)
-			goto error;
-	}
+	zctx->dctx = ZSTD_initDCtx(zctx->dctx_mem, sz);
+	if (!zctx->dctx)
+		goto error;
 
 	return 0;
 
@@ -179,14 +159,14 @@ static int zstd_compress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 	size_t ret;
 
 	if (params->dict_sz == 0)
-		ret = zstd_compress_cctx(zctx->cctx, req->dst, req->dst_len,
-					 req->src, req->src_len, &zp->cprm);
+		ret = ZSTD_compressCCtx(zctx->cctx, req->dst, req->dst_len,
+					req->src, req->src_len,
+					zp->params);
 	else
-		ret = zstd_compress_using_cdict(zctx->cctx, req->dst,
-						req->dst_len, req->src,
-						req->src_len,
-						zp->cdict);
-	if (zstd_is_error(ret))
+		ret = ZSTD_compress_usingCDict(zctx->cctx, req->dst,
+					       req->dst_len, req->src,
+					       req->src_len, zp->cdict);
+	if (ZSTD_isError(ret))
 		return -EINVAL;
 	req->dst_len = ret;
 	return 0;
@@ -200,13 +180,14 @@ static int zstd_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 	size_t ret;
 
 	if (params->dict_sz == 0)
-		ret = zstd_decompress_dctx(zctx->dctx, req->dst, req->dst_len,
-					   req->src, req->src_len);
+		ret = ZSTD_decompressDCtx(zctx->dctx, req->dst,
+					  req->dst_len, req->src,
+					  req->src_len);
 	else
-		ret = zstd_decompress_using_ddict(zctx->dctx, req->dst,
-						  req->dst_len, req->src,
-						  req->src_len, zp->ddict);
-	if (zstd_is_error(ret))
+		ret = ZSTD_decompress_usingDDict(zctx->dctx, req->dst,
+						 req->dst_len, req->src,
+						 req->src_len, zp->ddict);
+	if (ZSTD_isError(ret))
 		return -EINVAL;
 	return 0;
 }

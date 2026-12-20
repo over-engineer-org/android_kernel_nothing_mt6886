@@ -39,7 +39,7 @@ static inline bool can_do_file_pageout(struct vm_area_struct *vma)
 	 * otherwise we'd be including shared non-exclusive mappings, which
 	 * opens a side channel.
 	 */
-	return inode_owner_or_capable(&nop_mnt_idmap,
+	return inode_owner_or_capable(file_mnt_user_ns(vma->vm_file),
 				      file_inode(vma->vm_file)) ||
 			file_permission(vma->vm_file, MAY_WRITE) == 0;
 }
@@ -129,8 +129,27 @@ unlock_swap_device:
 
 static const struct mm_walk_ops zram_walk_ops = {
 	.pmd_entry = zram_process_walker,
-	.walk_lock = PGWALK_RDLOCK,
 };
+
+static struct task_struct *zram_pidfd_get_task(int pidfd,
+					       unsigned int *flags)
+{
+	unsigned int f_flags;
+	struct pid *pid;
+	struct task_struct *task;
+
+	pid = pidfd_get_pid(pidfd, &f_flags);
+	if (IS_ERR(pid))
+		return ERR_CAST(pid);
+
+	task = get_pid_task(pid, PIDTYPE_TGID);
+	put_pid(pid);
+	if (!task)
+		return ERR_PTR(-ESRCH);
+
+	*flags = f_flags;
+	return task;
+}
 
 static int zram_ioctl_process_writeback_scan(struct zram *zram,
 	struct zram_android_ioc_data_process_writeback *ioc_data_pwb,
@@ -147,7 +166,7 @@ static int zram_ioctl_process_writeback_scan(struct zram *zram,
 		.pp_ctl = ctl
 	};
 
-	task = pidfd_get_task(ioc_data_pwb->pidfd, &f_flags);
+	task = zram_pidfd_get_task(ioc_data_pwb->pidfd, &f_flags);
 	if (IS_ERR(task))
 		return PTR_ERR(task);
 
@@ -157,10 +176,9 @@ static int zram_ioctl_process_writeback_scan(struct zram *zram,
 		goto release_task;
 	}
 
-	VMA_ITERATOR(vmi, mm, 0);
 	/* Iterates through all the VMAs of the process */
 	mmap_read_lock(mm);
-	for_each_vma(vmi, vma) {
+	for (vma = mm->mmap; vma; vma = vma->vm_next) {
 		if (!vma_is_anonymous(vma) && (!can_do_file_pageout(vma) &&
 					       (vma->vm_flags & VM_MAYSHARE)))
 			continue;
@@ -230,7 +248,7 @@ unlock_device:
 	return ret;
 }
 
-int zram_ioctl(struct block_device *bdev, blk_mode_t mode,
+int zram_ioctl(struct block_device *bdev, fmode_t mode,
 	       unsigned int cmd, unsigned long arg)
 {
 	struct zram *zram = bdev->bd_disk->private_data;

@@ -277,7 +277,8 @@ int zpool_malloc(struct zpool *zpool, size_t size, gfp_t gfp,
 			unsigned long *handle, int nid)
 {
 	if (zpool->driver->malloc_node)
-		return zpool->driver->malloc_node(zpool->pool, size, gfp, handle, nid);
+		return zpool->driver->malloc_node(zpool->pool, size, gfp,
+						 handle, nid);
 
 	return zpool->driver->malloc(zpool->pool, size, gfp, handle);
 }
@@ -374,7 +375,7 @@ bool zpool_has_sg_read(struct zpool *pool)
 }
 
 void zpool_obj_read_sg_begin(struct zpool *pool, unsigned long handle,
-			    struct scatterlist *sg, size_t len)
+			     struct scatterlist *sg, size_t len)
 {
 	pool->driver->obj_read_sg_begin(pool->pool, handle, sg, len);
 }
@@ -385,7 +386,7 @@ void zpool_obj_read_sg_end(struct zpool *pool, unsigned long handle)
 }
 
 void zpool_obj_write(struct zpool *pool, unsigned long handle, void *src,
-		    size_t len)
+		     size_t len)
 {
 	void *dst;
 

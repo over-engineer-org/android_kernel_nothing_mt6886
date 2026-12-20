@@ -76,22 +76,6 @@ static_assert(sizeof(struct zpdesc) <= sizeof(struct page));
 	struct zpdesc *:		(struct page *)(zp)))
 
 /**
- * zpdesc_folio - The folio allocated for a zpdesc
- * @zp: The zpdesc.
- *
- * Zpdescs are descriptors for zsmalloc memory. The memory itself is allocated
- * as folios that contain the zsmalloc objects, and zpdesc uses specific
- * fields in the first struct page of the folio - those fields are now accessed
- * by struct zpdesc.
- *
- * It is occasionally necessary convert to back to a folio in order to
- * communicate with the rest of the mm. Please use this helper function
- * instead of casting yourself, as the implementation may change in the future.
- */
-#define zpdesc_folio(zp)		(_Generic((zp),			\
-	const struct zpdesc *:		(const struct folio *)(zp),	\
-	struct zpdesc *:		(struct folio *)(zp)))
-/**
  * page_zpdesc - Converts from first struct page to zpdesc.
  * @p: The first (either head of compound or single) page of zpdesc.
  *
@@ -109,32 +93,32 @@ static_assert(sizeof(struct zpdesc) <= sizeof(struct page));
 
 static inline void zpdesc_lock(struct zpdesc *zpdesc)
 {
-	folio_lock(zpdesc_folio(zpdesc));
+	lock_page(zpdesc_page(zpdesc));
 }
 
 static inline bool zpdesc_trylock(struct zpdesc *zpdesc)
 {
-	return folio_trylock(zpdesc_folio(zpdesc));
+	return trylock_page(zpdesc_page(zpdesc));
 }
 
 static inline void zpdesc_unlock(struct zpdesc *zpdesc)
 {
-	folio_unlock(zpdesc_folio(zpdesc));
+	unlock_page(zpdesc_page(zpdesc));
 }
 
 static inline void zpdesc_wait_locked(struct zpdesc *zpdesc)
 {
-	folio_wait_locked(zpdesc_folio(zpdesc));
+	wait_on_page_locked(zpdesc_page(zpdesc));
 }
 
 static inline void zpdesc_get(struct zpdesc *zpdesc)
 {
-	folio_get(zpdesc_folio(zpdesc));
+	get_page(zpdesc_page(zpdesc));
 }
 
 static inline void zpdesc_put(struct zpdesc *zpdesc)
 {
-	folio_put(zpdesc_folio(zpdesc));
+	put_page(zpdesc_page(zpdesc));
 }
 
 static inline void *kmap_local_zpdesc(struct zpdesc *zpdesc)
@@ -153,9 +137,9 @@ static inline struct zpdesc *pfn_zpdesc(unsigned long pfn)
 }
 
 static inline void __zpdesc_set_movable(struct zpdesc *zpdesc,
-				      const struct movable_operations *mops)
+				      struct address_space *mapping)
 {
-	__SetPageMovable(zpdesc_page(zpdesc), mops);
+	__SetPageMovable(zpdesc_page(zpdesc), mapping);
 }
 
 static inline void __zpdesc_set_zsmalloc(struct zpdesc *zpdesc)
@@ -170,6 +154,6 @@ static inline struct zone *zpdesc_zone(struct zpdesc *zpdesc)
 
 static inline bool zpdesc_is_locked(struct zpdesc *zpdesc)
 {
-	return folio_test_locked(zpdesc_folio(zpdesc));
+	return PageLocked(zpdesc_page(zpdesc));
 }
 #endif
